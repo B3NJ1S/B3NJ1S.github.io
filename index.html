@@ -1,3 +1,5 @@
+<!DOCTYPE html>
+</html>
 <!doctype html>
 <html lang="en">
     <head>
@@ -7,8 +9,6 @@
         <link rel='manifest' href='manifest.webmanifest'>
         <meta name='theme-color' content='#070c13'>
         <meta name='apple-mobile-web-app-capable' content='yes'>
-        <meta name='mobile-web-app-capable' content='yes'>
-        <meta name='apple-mobile-web-app-status-bar-style' content='black-translucent'>
         <meta name='apple-mobile-web-app-title' content='Stand'>
         <link rel='icon' href='icon.svg' type='image/svg+xml'>
         <link rel='apple-touch-icon' href='icon.svg'>
@@ -5175,6 +5175,66 @@
                     animation: none!important
                 }
             }
+
+            /* Keep reader controls inside the visible iOS viewport and safe areas. */
+            #rd {
+                position: fixed;
+                inset: 0;
+                width: 100%;
+                height: 100vh;
+                height: 100dvh;
+                min-height: 0;
+                --lane: calc(var(--lane-h,172px) + env(safe-area-inset-bottom,0px))
+            }
+
+            #rd.nl {
+                --lane: 0px
+            }
+
+            #top {
+                top: env(safe-area-inset-top,0px)
+            }
+
+            #dr {
+                bottom: env(safe-area-inset-bottom,0px)
+            }
+
+            #lane {
+                padding-bottom: env(safe-area-inset-bottom,0px)
+            }
+
+            /* Use the actual visible viewport in iOS browsers and app webviews. */
+            :root {
+                --reader-vh: 100dvh;
+                --reader-vt: 0px;
+                --reader-toolbar-space: 0px
+            }
+
+            #rd {
+                inset: auto 0 auto;
+                top: var(--reader-vt);
+                height: var(--reader-vh);
+                max-height: var(--reader-vh)
+            }
+
+            #stage {
+                padding-top: var(--reader-toolbar-space)
+            }
+
+            #top {
+                top: 0;
+                max-height: min(42vh,210px);
+                overflow-y: auto;
+                overscroll-behavior: contain;
+                padding-top: calc(6px + env(safe-area-inset-top,0px))
+            }
+
+            #dr {
+                bottom: 0;
+                max-height: min(38vh,220px);
+                overflow-y: auto;
+                padding-bottom: calc(4px*var(--k) + env(safe-area-inset-bottom,0px))
+            }
         </style>
     </head>
     <body>
@@ -5576,6 +5636,34 @@
               , cv = $('cv')
               , ink = $('ink')
               , pgw = $('pgw');
+            let layoutRAF = 0;
+            function updateReaderLayout() {
+                if (layoutRAF)
+                    return;
+                layoutRAF = requestAnimationFrame(() => {
+                    layoutRAF = 0;
+                    const vv = window.visualViewport;
+                    $('rd').style.setProperty('--reader-vh', (vv ? vv.height : innerHeight) + 'px');
+                    $('rd').style.setProperty('--reader-vt', (vv ? vv.offsetTop : 0) + 'px');
+                    const top = $('top');
+                    const reserve = top.classList.contains('h') ? 0 : Math.max(0, top.getBoundingClientRect().bottom - stage.getBoundingClientRect().top);
+                    $('rd').style.setProperty('--reader-toolbar-space', reserve + 'px');
+                    if (S.ctx.length)
+                        draw()
+                }
+                )
+            }
+            addEventListener('resize', updateReaderLayout);
+            if (window.visualViewport) {
+                visualViewport.addEventListener('resize', updateReaderLayout);
+                visualViewport.addEventListener('scroll', updateReaderLayout)
+            }
+            new ResizeObserver(updateReaderLayout).observe($('top'));
+            new MutationObserver(updateReaderLayout).observe($('top'), {
+                attributes: true,
+                attributeFilter: ['class']
+            });
+            updateReaderLayout();
             const cp = () => S.ctx[S.idx];
             function lay() {
                 $('lane').style.display = S.lane && !S.draw ? 'flex' : 'none';
@@ -5716,21 +5804,15 @@
                 wake()
             }
             ;
-            let pnh;
             $('mo').onclick = () => {
                 const p = $('pn');
-                clearTimeout(pnh);
                 if (p.style.display == 'none') {
                     pnl();
                     p.style.display = 'flex';
                     requestAnimationFrame( () => p.classList.remove('h'))
                 } else {
                     p.classList.add('h');
-                    pnh = setTimeout( () => {
-                        if (p.classList.contains('h'))
-                            p.style.display = 'none'
-                    }
-                    , 360)
+                    p.style.display = 'none'
                 }
                 wake()
             }
@@ -6119,8 +6201,11 @@
             }
             ;
             async function faceOn() {
+                let stream = null;
                 try {
                     fst('Loading face tracking…');
+                    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+                        throw new Error('Camera access is unavailable. Check the app’s camera permission and WebView support.');
                     if (!fl) {
                         const M = await import(CDN + 'vision_bundle.mjs')
                           , fs = await M.FilesetResolver.forVisionTasks(CDN + 'wasm');
@@ -6133,20 +6218,38 @@
                             numFaces: 1
                         })
                     }
-                    $('vid').srcObject = await navigator.mediaDevices.getUserMedia({
+                    if (!S.face)
+                        return;
+                    stream = await navigator.mediaDevices.getUserMedia({
+                        audio: false,
                         video: {
-                            facingMode: 'user',
-                            width: 320,
-                            height: 240
+                            facingMode: {
+                                ideal: 'user'
+                            },
+                            width: {
+                                ideal: 320
+                            },
+                            height: {
+                                ideal: 240
+                            }
                         }
                     });
+                    if (!S.face) {
+                        stream.getTracks().forEach(t => t.stop());
+                        return
+                    }
+                    $('vid').srcObject = stream;
                     await $('vid').play();
                     fst('On');
+                    lt = -1;
                     tick();
                 } catch (e) {
+                    if (stream)
+                        stream.getTracks().forEach(t => t.stop());
                     S.face = false;
                     $('fc').classList.remove('on');
-                    fst('Face tracking unavailable')
+                    $('vid').srcObject = null;
+                    fst('Unavailable: ' + (e && e.message ? e.message : 'camera or face model could not start'))
                 }
             }
             function faceOff() {
@@ -13313,7 +13416,7 @@
                 const pc = cp().pc
                   , q = encodeURIComponent(pc.title).replace(/'/g, '%27');
                 fbx.style.display = PV == 'face' ? 'block' : 'none';
-                const hd = t => `<div class='pvh'><button data-pv='home' aria-label='Back'><svg class='ic' viewBox='0 0 24 24'><path d='M15 6l-6 6 6 6'/></svg></button><b>${t}</b></div>`;
+                const hd = t => `<div class='pvh'><button data-pv='home' aria-label='Back'><svg class='ic' viewBox='0 0 24 24'><path d='M15 6l-6 6 6 6'/></svg></button><b>${t}</b><button class='xm' data-mx aria-label='Close'>${I_X}</button></div>`;
                 let h = '';
                 if (PV == 'home')
                     h = `<div class='mhd'><b>More</b><button class='xm' data-mx aria-label='Close'>${I_X}</button></div><div class='mgl'>${mTile('perf', true)}${mTile('scr')}${mTile('met')}${mTile('prac')}${mTile('share')}</div><div class='mgh'>This piece</div><div class='mgl'>${mTile('pcs')}${mTile('bms')}</div><div class='mgh'>Settings</div><div class='mgl'>${mTile('face')}${mTile('spc')}</div>`;
@@ -13368,70 +13471,6 @@
                     cx.setAttribute('aria-label', 'Close catalog')
                 }
             }
-
-            /* Dismiss More without dismissing the reader toolbar; the first tap on the score only closes the panel. */
-            let moreDismissPointer = null;
-            const dismissMore = () => {
-                const p = $('pn');
-                clearTimeout(pnh);
-                p.classList.add('h');
-                pnh = setTimeout(() => {
-                    if (p.classList.contains('h'))
-                        p.style.display = 'none'
-                }, 360);
-                wake()
-            };
-            document.addEventListener('pointerdown', e => {
-                const p = $('pn');
-                if (p.style.display == 'none' || p.contains(e.target))
-                    return;
-                dismissMore();
-                if (stage.contains(e.target))
-                    moreDismissPointer = e.pointerId
-            }, true);
-            const stageUpBeforeMore = stage.onpointerup;
-            stage.onpointerup = stage.onpointercancel = e => {
-                if (moreDismissPointer === e.pointerId) {
-                    moreDismissPointer = null;
-                    ptr.delete(e.pointerId);
-                    d0 = null;
-                    cur = null;
-                    PAN = null;
-                    return
-                }
-                stageUpBeforeMore(e)
-            };
-
-            /* Scrub the page timeline by dragging across its dots. */
-            let timelinePointer = null;
-            $('tr').style.touchAction = 'none';
-            const timelineAt = e => {
-                if (!S.ctx.length)
-                    return;
-                const r = $('tr').getBoundingClientRect();
-                const i = Math.max(0, Math.min(S.ctx.length - 1, Math.floor((e.clientX - r.left) / r.width * S.ctx.length)));
-                if (i !== S.idx)
-                    go(i - S.idx)
-            };
-            $('tr').addEventListener('pointerdown', e => {
-                if (!S.ctx.length)
-                    return;
-                e.preventDefault();
-                timelinePointer = e.pointerId;
-                $('tr').setPointerCapture(e.pointerId);
-                wake();
-                timelineAt(e)
-            });
-            $('tr').addEventListener('pointermove', e => {
-                if (e.pointerId === timelinePointer)
-                    timelineAt(e)
-            });
-            const endTimelineDrag = e => {
-                if (e.pointerId === timelinePointer)
-                    timelinePointer = null
-            };
-            $('tr').addEventListener('pointerup', endTimelineDrag);
-            $('tr').addEventListener('pointercancel', endTimelineDrag);
 
             applyPrefs();
 
